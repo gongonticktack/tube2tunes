@@ -116,3 +116,31 @@ def test_convert_youtube_to_mp4_writes_mp4(monkeypatch, tmp_path):
     assert calls[1][0] == "ffmpeg"
     assert "-c:v" in calls[1]
     assert calls[1][-1] == str(Path("output") / "abc123.mp4")
+
+
+def test_download_retries_with_android_vr_client_after_failure(monkeypatch, tmp_path):
+    calls = []
+
+    def fake_run(command, check=True, capture_output=True, text=True, encoding=None, errors=None):
+        calls.append(command)
+        if command[0] == "yt-dlp" and not any("android_vr" in part for part in command):
+            raise subprocess.CalledProcessError(1, command, "", "ERROR: HTTP Error 403: Forbidden")
+        output_dir = Path("output")
+        if output_dir.exists():
+            temp_dirs = sorted(
+                path for path in output_dir.iterdir() if path.is_dir() and path.name.startswith("tmp_")
+            )
+            if temp_dirs:
+                (temp_dirs[-1] / "sample.webm").write_bytes(b"dummy")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(converter.shutil, "which", lambda tool: tool)
+    monkeypatch.setattr(converter.subprocess, "run", fake_run)
+
+    output_path = converter.convert_youtube_to_mp3("https://www.youtube.com/watch?v=abc123")
+
+    assert output_path.endswith(".mp3")
+    download_calls = [call for call in calls if call[0] == "yt-dlp"]
+    assert len(download_calls) == 2
+    assert any("android_vr" in part for part in download_calls[1])

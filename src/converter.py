@@ -98,6 +98,53 @@ def _youtube_js_runtime_args() -> list[str]:
     )
 
 
+# YouTube側の仕様変更で、既定のプレイヤークライアントでは
+# 「HTTP Error 403: Forbidden」で動画データが拒否されることがあります。
+# その場合は、POトークンなしで使えるクライアントへ順に切り替えて再試行します。
+_PLAYER_CLIENT_FALLBACKS: list[list[str]] = [
+    [],
+    ["--extractor-args", "youtube:player_client=android_vr"],
+    ["--extractor-args", "youtube:player_client=web_safari"],
+]
+
+
+def _download(command_prefix: list[str], url: str, temp_dir: Path) -> None:
+    """yt-dlpでダウンロードし、失敗したら別のプレイヤークライアントで再試行する。
+
+    概要:
+        まず既定のクライアントでダウンロードし、403などで失敗した場合は
+        代替クライアントを指定して最大で合計3回まで試します。
+        全部失敗した場合は、最後のエラーをそのまま投げます。
+    引数:
+        command_prefix: URLより前までのyt-dlpコマンドです。
+        url: ダウンロードしたいYouTube動画のURLです。
+        temp_dir: ダウンロード先の一時フォルダです。再試行前に残ったファイルを消します。
+    戻り値:
+        ありません。
+    """
+    last_error: subprocess.CalledProcessError | None = None
+    for extra_args in _PLAYER_CLIENT_FALLBACKS:
+        # 前回の試行で残った未完成ファイルを消してから再試行します。
+        for leftover in temp_dir.iterdir():
+            if leftover.is_file():
+                leftover.unlink()
+        try:
+            # ログに日本語や特殊文字が混ざっても落ちないよう、文字コードを指定します。
+            subprocess.run(
+                [*command_prefix, *extra_args, url],
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            return
+        except subprocess.CalledProcessError as exc:
+            last_error = exc
+    assert last_error is not None
+    raise last_error
+
+
 def convert_youtube_to_mp3(url: str) -> str:
     """YouTube動画をMP3音声に変換する。
 
@@ -138,18 +185,9 @@ def convert_youtube_to_mp3(url: str) -> str:
             "",
             "-o",
             download_template,
-            url,
         ]
 
-        # ログに日本語や特殊文字が混ざっても落ちないよう、文字コードを指定します。
-        subprocess.run(
-            download_command,
-            check=True,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
+        _download(download_command, url, temp_dir)
 
         # ダウンロード中の.partファイルは未完成なので除外します。
         downloaded_files = sorted(
@@ -230,18 +268,9 @@ def convert_youtube_to_mp4(url: str) -> str:
             "",
             "-o",
             download_template,
-            url,
         ]
 
-        # ログに日本語や特殊文字が混ざっても落ちないよう、文字コードを指定します。
-        subprocess.run(
-            download_command,
-            check=True,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
+        _download(download_command, url, temp_dir)
 
         # ダウンロード中の.partファイルは未完成なので除外します。
         downloaded_files = sorted(
